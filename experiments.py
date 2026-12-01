@@ -17,7 +17,8 @@ RESULTS = "results"
 TS_DIR = os.path.join(RESULTS, "timeseries")
 
 
-def run_one(scenario, strategy, seed, forecaster="linear", H=config.H):
+def run_one(scenario, strategy, seed, forecaster="linear", H=config.H,
+            interval=config.CONTROL_INTERVAL, delay=config.INSTALL_DELAY):
     """One run. Returns (step-log DataFrame, metrics dict)."""
     names, rates_arr = make_traffic(config.SCENARIOS[scenario], seed)
     G = build_graph()
@@ -27,18 +28,25 @@ def run_one(scenario, strategy, seed, forecaster="linear", H=config.H):
     paths = ctrl.initial_paths(flows)
 
     rows = []
+    pending = {}                                   # apply_step -> new paths
     for t in range(config.T):
+        if t in pending:                           # rules finally installed
+            ctrl.notify_installed(paths, pending[t])
+            paths = pending.pop(t)
         rates = {f: float(rates_arr[i, t]) for i, f in enumerate(names)}
         res = sim.step(rates, paths)
-        new_paths = ctrl.after_step(t, res["rho"], rates, paths)
+        new_paths = ctrl.after_step(t, res["rho"], rates, paths,
+                                    decide=(t % interval == 0))
+        if new_paths != paths:                     # schedule the install
+            pending[t + 1 + delay] = new_paths
 
         offered = sum(rates.values())
         deliv = sum(res["delivered"].values())
-        delay = (sum(res["delivered"][f] * res["delay"][f] for f in names) / deliv
-                 if deliv > 0 else np.nan)
+        avg_dly = (sum(res["delivered"][f] * res["delay"][f] for f in names) / deliv
+                   if deliv > 0 else np.nan)
         row = {"t": t, "offered": offered, "delivered": deliv,
                "loss_step": 100 * (1 - deliv / offered) if offered > 0 else 0.0,
-               "delay": delay, "reroutes": ctrl.reroutes}
+               "delay": avg_dly, "reroutes": ctrl.reroutes}
         for l, v in res["rho"].items():
             row[f"rho_{lname(l)}"] = v
         row.update(ctrl.forecast_row())
@@ -46,7 +54,6 @@ def run_one(scenario, strategy, seed, forecaster="linear", H=config.H):
             row[f"rate_{f}"] = rates[f]
             row[f"path_{f}"] = ">".join(paths[f])   # path used in step t
         rows.append(row)
-        paths = new_paths
 
     df = pd.DataFrame(rows)
     return df, compute_metrics(df, ctrl.mae())

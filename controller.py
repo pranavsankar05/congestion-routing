@@ -24,7 +24,7 @@ class Controller:
     def initial_paths(self, flows):
         return self.strategy.initial_paths(flows)
 
-    def after_step(self, t, rho, rates, paths):
+    def after_step(self, t, rho, rates, paths, decide=True):
         # Monitor + Forecaster
         for n, f in self.fc.items():
             f.update(rho)
@@ -42,16 +42,21 @@ class Controller:
         else:
             est = rho
         # Path computer + Installer
+        if not decide:
+            return dict(paths)
         new = self.strategy.update(t, est, rates, paths)
         self.reroutes += sum(1 for f in paths if new[f] != paths[f])
-        # our own reroutes make load jump; restart forecasts on those links
+        return new
+
+    def notify_installed(self, old, new):
+        """Called when new paths actually take effect: our own reroutes make
+        load jump, so restart forecasts on the links that changed."""
         moved = set()
-        for f in paths:
-            if new[f] != paths[f]:
-                moved |= set(path_links(paths[f])) ^ set(path_links(new[f]))
+        for f in old:
+            if new[f] != old[f]:
+                moved |= set(path_links(old[f])) ^ set(path_links(new[f]))
         for fc in self.fc.values():
             fc.reset(moved)
-        return new
 
     def mae(self):
         return {n: (float(np.mean(e)) if e else float("nan"))

@@ -14,6 +14,10 @@ W = 6                   # forecast window (steps)
 ALPHA_E = 0.5           # EWMA smoothing
 RHO_MIN, RHO_MAX = 0.0, 2.0
 
+# ---- control delay (realism) ----
+CONTROL_INTERVAL = 1    # controller decides every N steps
+INSTALL_DELAY = 0       # extra steps before new paths take effect
+
 # ---- traffic ----
 NOISE = 0.03            # relative std of rate noise
 START_JITTER = 5.0      # +/- seconds shift of each flow's start
