@@ -1,0 +1,7 @@
+load,interval,delay,loss_reactive,loss_predictive,delay_reactive,delay_predictive,pred_better_loss,pred_better_delay,reroutes_reactive,reroutes_predictive
+load 1.0,1,0,0.03,0.0,15.46,13.75,3/10,7/10,54.8,78.5
+load 1.0,3,1,0.06,0.01,16.5,14.33,2/10,5/10,45.9,56.8
+load 1.0,5,2,0.24,0.05,21.85,16.45,8/10,8/10,43.5,53.3
+load 1.1,1,0,0.18,0.04,20.55,16.05,7/10,8/10,56.0,82.3
+load 1.1,3,1,0.35,0.12,23.85,19.15,8/10,7/10,48.0,59.3
+load 1.1,5,2,0.66,0.25,28.08,21.0,8/10,8/10,43.6,56.4
