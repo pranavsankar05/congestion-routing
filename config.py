@@ -8,7 +8,7 @@ REF_BW = 100.0          # reference bandwidth for OSPF-style cost
 
 # ---- controller ----
 ALPHA = 8.0             # weight of the congestion penalty
-THETA = 0.9             # hysteresis: switch only if >= 10% cheaper
+THETA = 0.8             # hysteresis: switch only if >= 20% cheaper
 H = 3                   # forecast horizon (steps)
 W = 6                   # forecast window (steps)
 ALPHA_E = 0.5           # EWMA smoothing
@@ -17,6 +17,11 @@ RHO_MIN, RHO_MAX = 0.0, 2.0
 # ---- control delay (realism) ----
 CONTROL_INTERVAL = 1    # controller decides every N steps
 INSTALL_DELAY = 0       # extra steps before new paths take effect
+
+# ---- reroute control (shared by reactive and predictive) ----
+HOLD_STEPS = 0          # min steps between moves of one flow (0 = off; did not help)
+MIN_FLOW_SHARE = 0.10   # skip flows below this share of their bottleneck capacity
+FORECAST_LEVEL = "flow" # predictive forecasts "flow" rates or "link" loads
 
 # ---- traffic ----
 NOISE = 0.03            # relative std of rate noise

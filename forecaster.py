@@ -4,20 +4,21 @@ import numpy as np
 import config
 
 
-def _clip(x):
-    return float(min(max(x, config.RHO_MIN), config.RHO_MAX))
-
-
 class Forecaster:
-    def __init__(self, links, W=config.W, alpha_e=config.ALPHA_E):
+    def __init__(self, links, W=config.W, alpha_e=config.ALPHA_E,
+                 clip=(config.RHO_MIN, config.RHO_MAX)):
         self.links = list(links)
         self.W = W
         self.alpha_e = alpha_e
+        self.clip = clip
         self.hist = {l: deque(maxlen=W) for l in self.links}
+
+    def _clip(self, x):
+        return float(min(max(x, self.clip[0]), self.clip[1]))
 
     def update(self, rho):
         for l in self.links:
-            self.hist[l].append(_clip(rho[l]))
+            self.hist[l].append(self._clip(rho[l]))
 
     def reset(self, links):
         """Forget history on links whose load jumped because of a reroute."""
@@ -49,14 +50,14 @@ class EWMA(Forecaster):
     def update(self, rho):
         super().update(rho)
         for l in self.links:
-            x = _clip(rho[l])
+            x = self._clip(rho[l])
             self.s[l] = x if self.s[l] is None else \
                 self.alpha_e * x + (1 - self.alpha_e) * self.s[l]
 
     def _predict_link(self, l, H):
         if len(self.hist[l]) < 3:
             return self.hist[l][-1] if self.hist[l] else 0.0
-        return _clip(self.s[l])
+        return self._clip(self.s[l])
 
 
 class LinearTrend(Forecaster):
@@ -66,8 +67,9 @@ class LinearTrend(Forecaster):
             return y[-1] if y else 0.0
         x = np.arange(len(y))
         slope, intercept = np.polyfit(x, y, 1)
-        return _clip(slope * (len(y) - 1 + H) + intercept)
+        return self._clip(slope * (len(y) - 1 + H) + intercept)
 
 
-def make_forecaster(name, links):
-    return {"last": LastValue, "ewma": EWMA, "linear": LinearTrend}[name](links)
+def make_forecaster(name, links, clip=None):
+    kw = {} if clip is None else {"clip": clip}
+    return {"last": LastValue, "ewma": EWMA, "linear": LinearTrend}[name](links, **kw)

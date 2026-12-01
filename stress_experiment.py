@@ -16,7 +16,7 @@ from experiments import run_one, RESULTS
 
 SCALES = {"load 1.0": 1.0, "load 1.1": 1.1}
 LAGS = [(1, 0), (3, 1), (5, 2)]            # (decision interval, install delay) in steps
-STRATS = ["static", "ecmp", "reactive", "predictive"]
+STRATS = ["static", "ecmp", "reactive", "predictive", "predictive_link"]
 
 
 def main():
@@ -26,8 +26,10 @@ def main():
         config.SCENARIOS[label] = scale          # register the scenario
         for K, D in LAGS:
             for st in STRATS:
+                config.FORECAST_LEVEL = "link" if st == "predictive_link" else "flow"
+                run_name = "predictive" if st == "predictive_link" else st
                 for seed in config.SEEDS:
-                    _, m = run_one(label, st, seed, "linear", config.H, K, D)
+                    _, m = run_one(label, run_name, seed, "linear", config.H, K, D)
                     rows.append({"load": label, "interval": K, "delay": D,
                                  "strategy": st, "seed": seed, **m})
             print("done", label, K, D)
@@ -39,6 +41,7 @@ def main():
     for (load, K, D), g in df.groupby(["load", "interval", "delay"]):
         r = g[g.strategy == "reactive"].sort_values("seed")
         p = g[g.strategy == "predictive"].sort_values("seed")
+        pl = g[g.strategy == "predictive_link"].sort_values("seed")
         out.append({
             "load": load, "interval": K, "delay": D,
             "loss_reactive": r["loss"].mean(), "loss_predictive": p["loss"].mean(),
@@ -46,6 +49,7 @@ def main():
             "pred_better_loss": f"{int((r['loss'].values > p['loss'].values).sum())}/10",
             "pred_better_delay": f"{int((r['avg_delay'].values > p['avg_delay'].values).sum())}/10",
             "reroutes_reactive": r["reroutes"].mean(), "reroutes_predictive": p["reroutes"].mean(),
+            "loss_pred_link": pl["loss"].mean(), "reroutes_pred_link": pl["reroutes"].mean(),
         })
     table = pd.DataFrame(out).round(2)
     table.to_csv(os.path.join(RESULTS, "stress_table.csv"), index=False)
@@ -62,7 +66,7 @@ def main():
         ax.set_xticks(x); ax.set_xticklabels(labels, fontsize=7); ax.set_ylabel(yl)
     axs[0].legend()
     fig.tight_layout()
-    fig.savefig(os.path.join(RESULTS, "graph6_stress_control_lag.png"), dpi=150)
+    fig.savefig(os.path.join(RESULTS, "graph7_stress_control_lag.png"), dpi=150)
 
 
 if __name__ == "__main__":

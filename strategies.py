@@ -37,6 +37,7 @@ class Adaptive(Static):
 
     def initial_paths(self, flows):
         self.flows = {f: (s, d) for f, s, d in flows}
+        self.last_move = {}
         return super().initial_paths(flows)
 
     def update(self, t, est, rates, paths):
@@ -47,6 +48,12 @@ class Adaptive(Static):
             r = rates[f]
             if r <= 0:
                 continue
+            # near-idle flows are not worth moving
+            if r < config.MIN_FLOW_SHARE * min(cap[l] for l in path_links(new[f])):
+                continue
+            # hold-down: do not move a flow that moved recently
+            if t - self.last_move.get(f, -10**9) < config.HOLD_STEPS:
+                continue
             for l in path_links(new[f]):
                 est[l] -= r / cap[l]
             w = {l: 1 + config.ALPHA * min(max(est[l], 0), 2) ** 2 for l in est}
@@ -55,6 +62,7 @@ class Adaptive(Static):
             cost = lambda p: sum(w[l] for l in path_links(p))
             if cost(best) <= config.THETA * cost(new[f]):
                 new[f] = best
+                self.last_move[f] = t
             for l in path_links(new[f]):
                 est[l] += r / cap[l]
         return new
