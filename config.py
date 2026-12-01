@@ -24,7 +24,14 @@ START_JITTER = 5.0      # +/- seconds shift of each flow's start
 CYCLE = 70              # ramp-up 10, hold 30, ramp-down 10, low 20
 SEEDS = list(range(10))
 
-SCENARIOS = {"light": 0.25, "medium": 0.5, "heavy": 0.8}
+# scenario -> load scale. Names starting with "burst" use the burst traffic family.
+SCENARIOS = {"light": 0.25, "medium": 0.5, "heavy": 0.8,
+             "burst_medium": 0.5, "burst_heavy": 0.8}
+# control profiles: (decision interval, install delay) in steps (1 step = 1 s)
+#   instant   : idealised controller, decides every second, rules apply at once
+#   realistic : polls stats every 5 s (a common default) and needs ~2 s to
+#               compute and push the new rules
+CONTROL_PROFILES = {"instant": (1, 0), "realistic": (5, 2)}
 STRATEGIES = ["static", "ecmp", "reactive", "predictive"]
 FORECASTERS = ["last", "ewma", "linear"]
 

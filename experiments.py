@@ -8,7 +8,7 @@ import matplotlib.pyplot as plt
 
 import config
 from topology import build_graph, link_table, lname
-from traffic import make_traffic
+from traffic import make_traffic, family_of
 from simulator import Simulator
 from controller import Controller
 from metrics import compute_metrics
@@ -18,9 +18,13 @@ TS_DIR = os.path.join(RESULTS, "timeseries")
 
 
 def run_one(scenario, strategy, seed, forecaster="linear", H=config.H,
-            interval=config.CONTROL_INTERVAL, delay=config.INSTALL_DELAY):
-    """One run. Returns (step-log DataFrame, metrics dict)."""
-    names, rates_arr = make_traffic(config.SCENARIOS[scenario], seed)
+            interval=config.CONTROL_INTERVAL, delay=config.INSTALL_DELAY,
+            scale=None, family=None):
+    """One run. Returns (step-log DataFrame, metrics dict).
+    scale/family override the named scenario (used by the dashboard)."""
+    scale = config.SCENARIOS[scenario] if scale is None else scale
+    family = family_of(scenario) if family is None else family
+    names, rates_arr = make_traffic(scale, seed, family)
     G = build_graph()
     sim = Simulator(link_table(G))
     ctrl = Controller(G, strategy, forecaster, H)
@@ -49,6 +53,8 @@ def run_one(scenario, strategy, seed, forecaster="linear", H=config.H,
                "delay": avg_dly, "reroutes": ctrl.reroutes}
         for l, v in res["rho"].items():
             row[f"rho_{lname(l)}"] = v
+        for l, v in res["drop"].items():
+            row[f"drop_{lname(l)}"] = v            # Mbit dropped on this link
         row.update(ctrl.forecast_row())
         for f in names:
             row[f"rate_{f}"] = rates[f]
@@ -62,86 +68,109 @@ def run_one(scenario, strategy, seed, forecaster="linear", H=config.H,
 def run_grid(seeds=None, save_series=True):
     seeds = config.SEEDS if seeds is None else seeds
     os.makedirs(TS_DIR, exist_ok=True)
-    jobs = []
-    for sc in config.SCENARIOS:
-        for st in config.STRATEGIES:
-            for seed in seeds:
-                jobs.append((sc, st, seed, "linear" if st == "predictive" else "-"))
-    for sc in ["medium", "heavy"]:                      # ablation
+    jobs = []                                       # (scenario, control, strategy, forecaster, seed)
+    for ctl in config.CONTROL_PROFILES:
+        for sc in config.SCENARIOS:
+            for st in config.STRATEGIES:
+                for seed in seeds:
+                    jobs.append((sc, ctl, st, "linear" if st == "predictive" else "-", seed))
+    for sc in ["medium", "heavy", "burst_heavy"]:   # forecaster ablation (realistic)
         for fc in ["last", "ewma"]:
             for seed in seeds:
-                jobs.append((sc, "predictive", seed, fc))
+                jobs.append((sc, "realistic", "predictive", fc, seed))
 
     out = []
-    for i, (sc, st, seed, fc) in enumerate(jobs, 1):
-        df, m = run_one(sc, st, seed, fc if fc != "-" else "linear")
+    for i, (sc, ctl, st, fc, seed) in enumerate(jobs, 1):
+        K, D = config.CONTROL_PROFILES[ctl]
+        df, m = run_one(sc, st, seed, fc if fc != "-" else "linear", config.H, K, D)
         if save_series:
-            df.to_csv(os.path.join(TS_DIR, f"{sc}_{st}_{fc}_{seed}.csv"), index=False)
-        out.append({"scenario": sc, "strategy": st, "forecaster": fc, "seed": seed, **m})
-        print(f"[{i}/{len(jobs)}] {sc} {st} {fc} seed={seed} loss={m['loss']:.2f}%")
+            df.to_csv(os.path.join(TS_DIR, f"{sc}_{ctl}_{st}_{fc}_{seed}.csv"), index=False)
+        out.append({"scenario": sc, "control": ctl, "strategy": st,
+                    "forecaster": fc, "seed": seed, **m})
+        print(f"[{i}/{len(jobs)}] {sc} {ctl} {st} {fc} seed={seed} loss={m['loss']:.2f}%")
     summary = pd.DataFrame(out)
     summary.to_csv(os.path.join(RESULTS, "summary.csv"), index=False)
     return summary
 
 
 # ---------------- graphs ----------------
-def _grouped(ax, main, metric, ylabel):
+def _grouped(ax, main, metric, ylabel, scen):
     g = main.groupby(["scenario", "strategy"])[metric].agg(["mean", "std"]).reset_index()
-    w = 0.2
+    n, w = len(scen), 0.2
     for j, st in enumerate(config.STRATEGIES):
-        d = g[g.strategy == st].set_index("scenario").reindex(list(config.SCENARIOS))
-        ax.bar(np.arange(3) + j * w, d["mean"], w, yerr=d["std"], capsize=3, label=st)
-    ax.set_xticks(np.arange(3) + 1.5 * w)
-    ax.set_xticklabels(list(config.SCENARIOS))
+        d = g[g.strategy == st].set_index("scenario").reindex(scen)
+        ax.bar(np.arange(n) + j * w, d["mean"], w, yerr=d["std"], capsize=3, label=st)
+    ax.set_xticks(np.arange(n) + 1.5 * w)
+    ax.set_xticklabels(scen, rotation=20, fontsize=8)
     ax.set_ylabel(ylabel)
 
 
 def make_graphs(summary):
-    main = summary[summary.forecaster.isin(["-", "linear"])]
+    scen = list(config.SCENARIOS)
+    main = summary[summary.forecaster.isin(["-", "linear"])
+                   & (summary.control == "realistic")]
 
-    fig, axs = plt.subplots(1, 3, figsize=(15, 4))
+    fig, axs = plt.subplots(1, 3, figsize=(16, 4))
     for ax, (m, yl) in zip(axs, [("loss", "Loss (%)"), ("avg_delay", "Avg delay (ms)"),
                                  ("throughput", "Throughput (Mbps)")]):
-        _grouped(ax, main, m, yl)
+        _grouped(ax, main, m, yl, scen)
     axs[0].legend()
+    fig.suptitle("Realistic controller (poll 5 s, install 2 s), mean over 10 seeds")
     fig.tight_layout(); fig.savefig(f"{RESULTS}/graph1_loss_delay_throughput.png", dpi=150)
     plt.close(fig)
 
     fig, ax = plt.subplots(figsize=(9, 4))
     for st in config.STRATEGIES:
         fc = "linear" if st == "predictive" else "-"
-        d = pd.read_csv(f"{TS_DIR}/heavy_{st}_{fc}_0.csv")
+        d = pd.read_csv(f"{TS_DIR}/heavy_realistic_{st}_{fc}_0.csv")
         ax.plot(d["t"], d["rho_R1-R2"], label=st)
     ax.axhline(1, color="k", ls="--", lw=0.8)
     ax.set_xlabel("time (s)"); ax.set_ylabel("rho on R1-R2"); ax.legend()
-    ax.set_title("Heavy, seed 0")
+    ax.set_title("Heavy, realistic controller, seed 0")
     fig.tight_layout(); fig.savefig(f"{RESULTS}/graph2_rho_r1r2.png", dpi=150)
     plt.close(fig)
 
     fig, ax = plt.subplots(figsize=(9, 4))
-    d = pd.read_csv(f"{TS_DIR}/heavy_predictive_linear_0.csv")
+    d = pd.read_csv(f"{TS_DIR}/heavy_realistic_predictive_linear_0.csv")
     ax.plot(d["t"], d["rho_R1-R2"].clip(0, 2), "k", lw=2, label="actual")
     for n in config.FORECASTERS:
         ax.plot(d["t"] + config.H, d[f"fc_{n}_R1-R2"], label=f"forecast: {n}")
     ax.set_xlabel("time (s)"); ax.set_ylabel("rho on R1-R2"); ax.legend()
-    ax.set_title("Forecast vs actual (each forecast plotted at the time it predicts)")
+    ax.set_title("Link-load forecast vs actual (each forecast plotted at the time it predicts)")
     fig.tight_layout(); fig.savefig(f"{RESULTS}/graph3_forecast_vs_actual.png", dpi=150)
     plt.close(fig)
 
-    fig, axs = plt.subplots(1, 2, figsize=(10, 4))
-    _grouped(axs[0], main, "balance", "Jain load balance")
-    _grouped(axs[1], main, "reroutes", "Reroutes")
+    fig, axs = plt.subplots(1, 2, figsize=(12, 4))
+    _grouped(axs[0], main, "balance", "Jain load balance", scen)
+    _grouped(axs[1], main, "reroutes", "Reroutes", scen)
     axs[0].legend()
     fig.tight_layout(); fig.savefig(f"{RESULTS}/graph4_balance_reroutes.png", dpi=150)
     plt.close(fig)
 
-    fig, ax = plt.subplots(figsize=(7, 4))
+    fig, ax = plt.subplots(figsize=(8, 4))
     pred = main[main.strategy == "predictive"]
-    g = pred.groupby("scenario")[["mae_last", "mae_ewma", "mae_linear"]].mean() \
-            .reindex(list(config.SCENARIOS))
-    g.plot.bar(ax=ax, rot=0)
+    g = pred.groupby("scenario")[["mae_last", "mae_ewma", "mae_linear"]].mean().reindex(scen)
+    g.plot.bar(ax=ax, rot=20)
     ax.set_ylabel("Forecast MAE (rho)")
     fig.tight_layout(); fig.savefig(f"{RESULTS}/graph5_forecast_mae.png", dpi=150)
+    plt.close(fig)
+
+    # instant (baseline) vs realistic controller, reactive and predictive
+    base = summary[summary.forecaster.isin(["-", "linear"])
+                   & summary.strategy.isin(["reactive", "predictive"])]
+    fig, axs = plt.subplots(1, 2, figsize=(14, 4))
+    combos = [("reactive", "instant"), ("reactive", "realistic"),
+              ("predictive", "instant"), ("predictive", "realistic")]
+    for ax, (metric, yl) in zip(axs, [("loss", "Loss (%)"), ("avg_delay", "Avg delay (ms)")]):
+        g = base.groupby(["scenario", "control", "strategy"])[metric].mean().reset_index()
+        for j, (st, ctl) in enumerate(combos):
+            d = g[(g.strategy == st) & (g.control == ctl)].set_index("scenario").reindex(scen)
+            ax.bar(np.arange(len(scen)) + j * 0.2, d[metric], 0.2, label=f"{st} / {ctl}")
+        ax.set_xticks(np.arange(len(scen)) + 0.3)
+        ax.set_xticklabels(scen, rotation=20, fontsize=8)
+        ax.set_ylabel(yl)
+    axs[0].legend(fontsize=8)
+    fig.tight_layout(); fig.savefig(f"{RESULTS}/graph6_instant_vs_realistic.png", dpi=150)
     plt.close(fig)
 
 
@@ -149,6 +178,7 @@ if __name__ == "__main__":
     os.makedirs(RESULTS, exist_ok=True)
     s = run_grid()
     make_graphs(s)
+    pd.set_option("display.width", 200)
     print(s[s.forecaster.isin(["-", "linear"])]
-          .groupby(["scenario", "strategy"])[["loss", "avg_delay", "balance", "reroutes"]]
+          .groupby(["control", "scenario", "strategy"])[["loss", "avg_delay", "jitter", "balance", "reroutes"]]
           .mean().round(2))

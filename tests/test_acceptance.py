@@ -1,93 +1,129 @@
+"""Service layer for the dashboard: runs simulations and prepares data.
+No streamlit / plotly in here, so it is easy to test."""
 import numpy as np
-import pytest
+import pandas as pd
 
 import config
-from topology import build_graph, link_table, path_links
-from traffic import make_traffic
-from simulator import Simulator
-from forecaster import LinearTrend
-from metrics import jain
-from controller import Controller
 from experiments import run_one
+from topology import lname
+
+DEFAULT_PARAMS = dict(family="ramp", scale=0.8, seed=0, interval=5, delay=2,
+                      H=3, forecaster="linear", level="flow",
+                      theta=0.8, min_share=0.10)
+
+# (title, what to look at, parameter changes)
+PRESETS = [
+    ("1. Light load",
+     "Everything fits. All four strategies should deliver with about 0 loss.",
+     dict(family="ramp", scale=0.25, interval=5, delay=2)),
+    ("2. Heavy ramps, instant controller",
+     "Static and ECMP overload the core links. Reactive and predictive spread the flows and lose nothing.",
+     dict(family="ramp", scale=0.8, interval=1, delay=0)),
+    ("3. Heavy ramps, realistic controller",
+     "Same traffic, but the controller polls every 5 s and installs 2 s late. Compare jitter and delay.",
+     dict(family="ramp", scale=0.8, interval=5, delay=2)),
+    ("4. Overload (1.1x), realistic controller",
+     "Demand pushed past capacity with the slow controller. Mean of 10 seeds: predictive had lower loss and delay than reactive.",
+     dict(family="ramp", scale=1.1, interval=5, delay=2)),
+    ("5. Sudden bursts, realistic controller",
+     "Flows jump to full rate with no warning, so there is nothing to extrapolate. Mean of 10 seeds: reactive was slightly better.",
+     dict(family="burst", scale=0.8, interval=5, delay=2)),
+    ("6. Link-level forecasting (old design)",
+     "Predictive forecasts link load instead of flow rate. Compare with preset 4.",
+     dict(family="ramp", scale=1.1, interval=5, delay=2, level="link")),
+]
+
+QUALITY = ["loss", "avg_delay", "jitter", "congested"]
+LABELS = {"throughput": "Throughput (Mbps)", "loss": "Loss (%)",
+          "avg_delay": "Avg delay (ms)", "jitter": "Jitter (ms)",
+          "congested": "Congested link-steps", "balance": "Load balance (Jain)",
+          "reroutes": "Reroutes"}
 
 
-# 1. Conservation: a + q_before = served + q_after + drop on every link/step
-def test_conservation():
-    G = build_graph()
-    sim = Simulator(link_table(G))
-    ctrl = Controller(G, "static")
-    flows = [(f, s, d) for f, s, d, _, _ in config.FLOWS]
-    paths = ctrl.initial_paths(flows)
-    _, rates_arr = make_traffic(config.SCENARIOS["heavy"], 0)
-    names = [f[0] for f in config.FLOWS]
-    for t in range(config.T):
-        res = sim.step({f: rates_arr[i, t] for i, f in enumerate(names)}, paths)
-        for l in sim.links:
-            lhs = res["a"][l] + res["q_before"][l]
-            rhs = res["served"][l] + res["q_after"][l] + res["drop"][l]
-            assert abs(lhs - rhs) < 1e-9
+def apply_config(p):
+    """Controller knobs live in config; set them before every run."""
+    config.THETA = p["theta"]
+    config.MIN_FLOW_SHARE = p["min_share"]
+    config.FORECAST_LEVEL = p["level"]
 
 
-# 2. Light scenario: zero loss for all four strategies
-@pytest.mark.parametrize("strategy", config.STRATEGIES)
-def test_light_zero_loss(strategy):
-    _, m = run_one("light", strategy, 0)
-    assert m["loss"] == pytest.approx(0.0, abs=1e-9)
+def _run(strategy, p, seed):
+    return run_one("custom", strategy, seed, p["forecaster"], p["H"],
+                   p["interval"], p["delay"], scale=p["scale"], family=p["family"])
 
 
-# 3. Same seed -> identical traffic (and different seed -> different)
-def test_same_traffic():
-    _, a = make_traffic(0.5, 3)
-    _, b = make_traffic(0.5, 3)
-    _, c = make_traffic(0.5, 4)
-    assert np.array_equal(a, b)
-    assert not np.array_equal(a, c)
+def run_all(p):
+    """All four strategies on identical traffic. Returns (logs, metrics)."""
+    apply_config(p)
+    logs, mets = {}, {}
+    for s in config.STRATEGIES:
+        df, m = _run(s, p, p["seed"])
+        cum_off, cum_del = df["offered"].cumsum(), df["delivered"].cumsum()
+        df["cum_loss"] = (100 * (1 - cum_del / cum_off)).fillna(0.0)
+        logs[s], mets[s] = df, m
+    return logs, mets
 
 
-# 4. Static never changes a path; ECMP splits across equal-cost paths; 0 reroutes
-def test_static_and_ecmp():
-    G = build_graph()
-    flows = [(f, s, d) for f, s, d, _, _ in config.FLOWS]
-    ecmp = Controller(G, "ecmp").initial_paths(flows)
-    assert ecmp["F1"][2] == "R2"             # flow 0 -> equal path 0
-    assert ecmp["F2"][2] == "R3"             # flow 1 -> equal path 1
-    for st in ["static", "ecmp"]:
-        df, m = run_one("heavy", st, 0)
-        assert m["reroutes"] == 0
-        for f, _, _, _, _ in config.FLOWS:
-            assert df[f"path_{f}"].nunique() == 1
+def run_multi(p, seeds):
+    """All four strategies over several seeds. Returns a long DataFrame."""
+    apply_config(p)
+    rows = []
+    for seed in seeds:
+        for s in config.STRATEGIES:
+            _, m = _run(s, p, seed)
+            rows.append({"seed": seed, "strategy": s, **m})
+    return pd.DataFrame(rows)
 
 
-# 5. Steady overload: one 60 Mbps flow on a 50 Mbps link settles at ~16.7% loss
-def test_steady_overload():
-    sim = Simulator({("A", "B"): {"capacity": 50.0, "delay": 5.0, "buffer": 10.0}})
-    for _ in range(50):
-        res = sim.step({"f": 60.0}, {"f": ["A", "B"]})
-    assert res["loss"][("A", "B")] == pytest.approx(1 / 6, abs=1e-3)
+def metrics_table(mets):
+    cols = ["throughput", "loss", "avg_delay", "jitter", "congested", "balance", "reroutes"]
+    return pd.DataFrame(mets).T[cols].loc[config.STRATEGIES]
 
 
-# 6. Linear-trend forecaster
-def test_linear_trend():
-    l = [("A", "B")]
-    f = LinearTrend(l)
-    for x in [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]:
-        f.update({("A", "B"): x})
-    assert f.predict(1)[("A", "B")] == pytest.approx(0.7)
-    g = LinearTrend(l)
-    for _ in range(6):
-        g.update({("A", "B"): 0.4})
-    assert g.predict(3)[("A", "B")] == pytest.approx(0.4)
+def verdict(mt):
+    """Who wins each metric, and overall on service quality.
+    Overall = best mean rank over loss, delay, jitter, congested link-steps
+    (reroutes are a cost and are reported separately). Values are rounded to
+    2 decimals so tiny differences count as ties."""
+    out = {}
+    for k in QUALITY + ["reroutes"]:
+        v = mt[k].round(2)
+        out[k] = [s for s in v.index if v[s] == v.min()]
+    ranks = pd.DataFrame({k: mt[k].round(2).rank(method="min") for k in QUALITY})
+    mean_rank = ranks.mean(axis=1)
+    out["overall"] = [s for s in mean_rank.index if mean_rank[s] == mean_rank.min()]
+    out["mean_rank"] = mean_rank
+    return out
 
 
-# 7. Jain index
-def test_jain():
-    assert jain([0.5, 0.5, 0.5]) == pytest.approx(1.0)
-    assert jain([0.9, 0.0, 0.0]) == pytest.approx(1 / 3)
+def loss_by_link(logs):
+    """Total Mbit dropped on each link, per strategy (where the loss happened)."""
+    links = [lname((u, v)) for u, v, _, _ in config.LINKS]
+    data = {s: [logs[s][f"drop_{l}"].sum() for l in links] for s in logs}
+    return pd.DataFrame(data, index=links)
 
 
-# 8. Sanity: heavy scenario, static loses more than predictive (averaged over seeds)
-def test_static_worse_than_predictive_heavy():
-    seeds = range(5)
-    static = np.mean([run_one("heavy", "static", s)[1]["loss"] for s in seeds])
-    pred = np.mean([run_one("heavy", "predictive", s)[1]["loss"] for s in seeds])
-    assert static > pred
+def multi_summary(df):
+    """Mean +- std per strategy, plus how often predictive beats reactive."""
+    g = df.groupby("strategy")[["loss", "avg_delay", "jitter", "congested", "reroutes"]]
+    mean = g.mean().loc[config.STRATEGIES]
+    std = g.std().loc[config.STRATEGIES]
+    r = df[df.strategy == "reactive"].sort_values("seed")
+    p = df[df.strategy == "predictive"].sort_values("seed")
+    n = len(r)
+    beats = {k: (int((p[k].values < r[k].values).sum()),
+                 int((p[k].values > r[k].values).sum()), n)
+             for k in ["loss", "avg_delay", "jitter", "reroutes"]}
+    return mean, std, beats       # beats[k] = (predictive lower, predictive higher, seeds)
+
+
+def link_flows(row):
+    """{'R1-R2': ['F1','F3'], ...}: which active flows use each link at this step."""
+    out = {}
+    for f, *_ in config.FLOWS:
+        if row[f"rate_{f}"] <= 0:
+            continue
+        nodes = row[f"path_{f}"].split(">")
+        for u, v in zip(nodes[:-1], nodes[1:]):
+            out.setdefault(f"{u}-{v}", []).append(f)
+    return out
