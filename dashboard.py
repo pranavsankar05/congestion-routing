@@ -478,6 +478,37 @@ def results_page():
                    "pred_better_* = seeds where predictive beat reactive.")
         st.dataframe(pd.read_csv(stress_path), use_container_width=True)
 
+    study_path = os.path.join(RESULTS, "topology_study_table.csv")
+    if os.path.exists(study_path):
+        study = pd.read_csv(study_path)
+        st.subheader("Generalization study: 30 generated topologies")
+        st.caption("For each topology, five traffic seeds were averaged before comparing reactive "
+                   "with predictive routing. Positive paired differences favor predictive routing. "
+                   "Confidence intervals are bootstrap intervals over the 30 topologies.")
+        primary = study[study.metric.isin(["loss", "avg_delay", "jitter", "reroutes"])]
+        show_cols = ["family", "controller", "metric", "n_topologies",
+                     "mean_reactive", "mean_predictive", "diff_react_minus_pred",
+                     "ci_lo", "ci_hi", "pred_better", "pred_worse", "tied", "sign_p"]
+        st.dataframe(primary[show_cols].round(3), hide_index=True, use_container_width=True)
+        loss_rows = study[study.metric == "loss"]
+        nc = loss_rows[["family", "controller", "no_congestion_share"]].copy()
+        nc["no_congestion_share"] = (100 * nc["no_congestion_share"]).round(1)
+        nc = nc.rename(columns={"no_congestion_share": "No-congestion topologies (%)"})
+        st.caption("Topologies where all four strategies had under 0.01% loss:")
+        st.dataframe(nc, hide_index=True, use_container_width=True)
+        c1, c2 = st.columns(2)
+        for col, filename, caption in [
+                (c1, "graph8_topology_paired_differences.png", "Mean paired differences and 95% CIs"),
+                (c2, "graph9_topology_win_tie_loss.png", "Predictive better / tied / worse")]:
+            image_path = os.path.join(RESULTS, filename)
+            if os.path.exists(image_path):
+                col.image(image_path, caption=caption, use_container_width=True)
+        expl_path = os.path.join(RESULTS, "topology_study_exploratory.csv")
+        if os.path.exists(expl_path):
+            with st.expander("Exploratory analysis (not confirmatory)"):
+                st.dataframe(pd.read_csv(expl_path).round(3), hide_index=True,
+                             use_container_width=True)
+
     st.subheader("Graphs")
     imgs = sorted(glob.glob(os.path.join(RESULTS, "graph*.png")))
     for i in range(0, len(imgs), 2):

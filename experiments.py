@@ -147,11 +147,35 @@ def make_graphs(summary):
     fig.tight_layout(); fig.savefig(f"{RESULTS}/graph4_balance_reroutes.png", dpi=150)
     plt.close(fig)
 
+    # Predictive routing uses forecasts of per-flow rates, not link loads.
+    # Reconstruct those forecasts from the saved offered-rate traces so older
+    # result files can be graphed without rerunning the simulations.
+    from forecaster import make_forecaster
+    flow_errors = []
+    pred = summary[(summary.strategy == "predictive")
+                   & (summary.control == "realistic")
+                   & (summary.forecaster == "linear")]
+    flow_names = [f[0] for f in config.FLOWS]
+    for row in pred.itertuples(index=False):
+        path = f"{TS_DIR}/{row.scenario}_realistic_predictive_linear_{row.seed}.csv"
+        d = pd.read_csv(path)
+        fc = make_forecaster("linear", flow_names, clip=(0.0, 1e9))
+        rates = d[[f"rate_{f}" for f in flow_names]].to_numpy()
+        errors = []
+        for t in range(len(d)):
+            fc.update(dict(zip(flow_names, rates[t])))
+            forecast = fc.predict(config.H)
+            target = t + config.H
+            if target < len(d):
+                errors.extend(abs(forecast[f] - rates[target, i])
+                              for i, f in enumerate(flow_names))
+        flow_errors.append({"scenario": row.scenario,
+                            "flow_mae_mbps": float(np.mean(errors))})
+    flow_mae = pd.DataFrame(flow_errors).groupby("scenario").flow_mae_mbps.mean().reindex(scen)
     fig, ax = plt.subplots(figsize=(8, 4))
-    pred = main[main.strategy == "predictive"]
-    g = pred.groupby("scenario")[["mae_last", "mae_ewma", "mae_linear"]].mean().reindex(scen)
-    g.plot.bar(ax=ax, rot=20)
-    ax.set_ylabel("Forecast MAE (rho)")
+    flow_mae.plot.bar(ax=ax, rot=20, color="#2563eb")
+    ax.set_ylabel("Per-flow forecast MAE (Mbps)")
+    ax.set_title("Linear flow-rate forecast error (predictive routing, realistic controller)")
     fig.tight_layout(); fig.savefig(f"{RESULTS}/graph5_forecast_mae.png", dpi=150)
     plt.close(fig)
 
