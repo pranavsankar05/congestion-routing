@@ -14,7 +14,7 @@ class Controller:
         self.forecaster_name = forecaster
         self.strategy = make_strategy(strategy, G)
         self.links = list(G.edges())
-        # all three link forecasters always run, so we can log and compare them
+        # all three forecasters always run, so we can log and compare them
         self.fc = {n: make_forecaster(n, self.links) for n in config.FORECASTERS}
         self.pred_hist = {n: {} for n in config.FORECASTERS}   # t -> prediction
         self.abs_err = {n: [] for n in config.FORECASTERS}
@@ -82,6 +82,7 @@ class Controller:
         chosen = self.last_forecast[self.forecaster_name]
         for l in self.links:
             row[f"fc_{lname(l)}"] = chosen[l]
+        ref = ("R1", "R2") if ("R1", "R2") in chosen else self.links[0]
         for n in config.FORECASTERS:
-            row[f"fc_{n}_R1-R2"] = self.last_forecast[n][("R1", "R2")]
+            row[f"fc_{n}_R1-R2"] = self.last_forecast[n][ref]
         return row
