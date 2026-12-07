@@ -1,5 +1,7 @@
 """Service layer for the dashboard: runs simulations and prepares data.
 No streamlit / plotly in here, so it is easy to test."""
+from math import comb
+
 import numpy as np
 import pandas as pd
 
@@ -23,10 +25,10 @@ PRESETS = [
      "Same traffic, but the controller polls every 5 s and installs 2 s late. Compare jitter and delay.",
      dict(family="ramp", scale=0.8, interval=5, delay=2)),
     ("4. Overload (1.1x), realistic controller",
-     "Demand pushed past capacity with the slow controller. Mean of 10 seeds: predictive had lower loss and delay than reactive.",
+     "Demand pushed past capacity with the slow controller. Mean of 10 seeds: predictive had lower delay and usually lower loss than reactive, with more reroutes.",
      dict(family="ramp", scale=1.1, interval=5, delay=2)),
     ("5. Sudden bursts, realistic controller",
-     "Flows jump to full rate with no warning, so there is nothing to extrapolate. Mean of 10 seeds: reactive was slightly better.",
+     "Flows jump to full rate with no warning, so there is nothing to extrapolate. Mean of 10 seeds: no clear difference in loss or delay, and predictive made about 25% more reroutes.",
      dict(family="burst", scale=0.8, interval=5, delay=2)),
     ("6. Link-level forecasting (old design)",
      "Predictive forecasts link load instead of flow rate. Compare with preset 4.",
@@ -86,9 +88,12 @@ def verdict(mt):
     (reroutes are a cost and are reported separately). Values are rounded to
     2 decimals so tiny differences count as ties."""
     out = {}
-    for k in QUALITY + ["reroutes"]:
+    for k in QUALITY:
         v = mt[k].round(2)
         out[k] = [s for s in v.index if v[s] == v.min()]
+    # static and ECMP never reroute, so compare reroutes among adaptive ones only
+    v = mt["reroutes"].round(2)[["reactive", "predictive"]]
+    out["reroutes"] = [s for s in v.index if v[s] == v.min()]
     ranks = pd.DataFrame({k: mt[k].round(2).rank(method="min") for k in QUALITY})
     mean_rank = ranks.mean(axis=1)
     out["overall"] = [s for s in mean_rank.index if mean_rank[s] == mean_rank.min()]
@@ -104,17 +109,29 @@ def loss_by_link(logs):
 
 
 def multi_summary(df):
-    """Mean +- std per strategy, plus how often predictive beats reactive."""
+    """Mean +- std per strategy, plus per-seed wins of predictive over reactive."""
     g = df.groupby("strategy")[["loss", "avg_delay", "jitter", "congested", "reroutes"]]
     mean = g.mean().loc[config.STRATEGIES]
     std = g.std().loc[config.STRATEGIES]
     r = df[df.strategy == "reactive"].sort_values("seed")
     p = df[df.strategy == "predictive"].sort_values("seed")
     n = len(r)
-    beats = {k: (int((p[k].values < r[k].values).sum()),
-                 int((p[k].values > r[k].values).sum()), n)
-             for k in ["loss", "avg_delay", "jitter", "reroutes"]}
-    return mean, std, beats       # beats[k] = (predictive lower, predictive higher, seeds)
+    beats = {}
+    for k in ["loss", "avg_delay", "jitter", "reroutes"]:
+        better = int((p[k].round(2).values < r[k].round(2).values).sum())   # lower = better
+        worse = int((p[k].round(2).values > r[k].round(2).values).sum())
+        beats[k] = dict(better=better, worse=worse, tie=n - better - worse,
+                        p=sign_test_p(better, worse))
+    return mean, std, beats
+
+
+def sign_test_p(better, worse):
+    """Two-sided sign test on paired seeds (ties ignored)."""
+    n = better + worse
+    if n == 0:
+        return 1.0
+    k = min(better, worse)
+    return min(1.0, 2 * sum(comb(n, i) for i in range(k + 1)) / 2 ** n)
 
 
 def link_flows(row):
