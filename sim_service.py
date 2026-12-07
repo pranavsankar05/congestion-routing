@@ -8,10 +8,15 @@ import pandas as pd
 import config
 from experiments import run_one
 from topology import lname
+from topology_lab import use_topology
 
 DEFAULT_PARAMS = dict(family="ramp", scale=0.8, seed=0, interval=5, delay=2,
                       H=3, forecaster="linear", level="flow",
                       theta=0.8, min_share=0.10)
+
+# Topology Lab defaults: scale 1.0 and the realistic controller match the study protocol
+LAB_DEFAULTS = dict(topo_seed=1000, n_routers=9, family="ramp", scale=1.0,
+                    seed=0, interval=5, delay=2)
 
 # (title, what to look at, parameter changes)
 PRESETS = [
@@ -77,6 +82,18 @@ def run_multi(p, seeds):
     return pd.DataFrame(rows)
 
 
+def run_lab(topo, p, seeds=range(10)):
+    """Topology Lab: all four strategies on a generated network.
+    Runs the chosen seed (for the replay) and several seeds (for the scoreboard).
+    Everything runs inside use_topology, so config is restored afterwards.
+    Returns (logs, mets, multi, loss_by_link)."""
+    with use_topology(topo):
+        logs, mets = run_all(p)
+        multi = run_multi(p, seeds)
+        lb = loss_by_link(logs)
+    return logs, mets, multi, lb
+
+
 def metrics_table(mets):
     cols = ["throughput", "loss", "avg_delay", "jitter", "congested", "balance", "reroutes"]
     return pd.DataFrame(mets).T[cols].loc[config.STRATEGIES]
@@ -102,7 +119,8 @@ def verdict(mt):
 
 
 def loss_by_link(logs):
-    """Total Mbit dropped on each link, per strategy (where the loss happened)."""
+    """Total Mbit dropped on each link, per strategy (where the loss happened).
+    Reads config.LINKS, so for a generated network call it inside use_topology."""
     links = [lname((u, v)) for u, v, _, _ in config.LINKS]
     data = {s: [logs[s][f"drop_{l}"].sum() for l in links] for s in logs}
     return pd.DataFrame(data, index=links)
@@ -134,10 +152,12 @@ def sign_test_p(better, worse):
     return min(1.0, 2 * sum(comb(n, i) for i in range(k + 1)) / 2 ** n)
 
 
-def link_flows(row):
-    """{'R1-R2': ['F1','F3'], ...}: which active flows use each link at this step."""
+def link_flows(row, flows=None):
+    """{'R1-R2': ['F1','F3'], ...}: which active flows use each link at this step.
+    flows defaults to config.FLOWS; pass a generated network's flows for the lab."""
+    flows = config.FLOWS if flows is None else flows
     out = {}
-    for f, *_ in config.FLOWS:
+    for f, *_ in flows:
         if row[f"rate_{f}"] <= 0:
             continue
         nodes = row[f"path_{f}"].split(">")

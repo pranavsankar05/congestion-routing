@@ -1,0 +1,17 @@
+family,controller,group,n,mean_static_loss,mean_loss_diff
+burst,instant,static_loss_low,1,3.0035357804857554,-0.021938697998435952
+burst,instant,static_loss_mid,0,,
+burst,instant,static_loss_high,1,6.039630866351953,0.0
+burst,instant,rank_corr_paths_vs_loss_diff,2,,-0.9999999999999999
+burst,realistic,static_loss_low,1,3.0035357804857554,-0.4974785025218198
+burst,realistic,static_loss_mid,0,,
+burst,realistic,static_loss_high,1,6.039630866351953,-0.04927435481755227
+burst,realistic,rank_corr_paths_vs_loss_diff,2,,-0.9999999999999999
+ramp,instant,static_loss_low,1,1.773708209957614,0.06394767684670954
+ramp,instant,static_loss_mid,0,,
+ramp,instant,static_loss_high,1,6.1393213405744,0.0
+ramp,instant,rank_corr_paths_vs_loss_diff,2,,0.9999999999999999
+ramp,realistic,static_loss_low,1,1.773708209957614,-0.1846446004808766
+ramp,realistic,static_loss_mid,0,,
+ramp,realistic,static_loss_high,1,6.1393213405744,0.11672528525672465
+ramp,realistic,rank_corr_paths_vs_loss_diff,2,,-0.9999999999999999
